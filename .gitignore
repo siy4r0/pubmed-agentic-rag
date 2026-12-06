@@ -1,0 +1,20 @@
+# Sanal ortamlar ve önbellekler
+.venv/
+.venv312/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.streamlit/
+
+# Ortam değişkenleri ve gizli anahtarlar
+.env
+*.env
+!.env.example
+
+# Yerel veritabanı / büyük veri klasörleri (varsa)
+chroma_pubmed_db/
+*.sqlite3
+*.db
