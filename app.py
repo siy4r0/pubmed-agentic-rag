@@ -1,4 +1,5 @@
-﻿import json
+﻿import html
+import json
 import os
 import re
 from pathlib import Path
@@ -87,7 +88,7 @@ TRANSLATIONS: Dict[str, Dict[str, Any]] = {
         "tabs": ["📋 Sentezlenen Yanıt", "🧭 Ajan İzleme (Trace)", "📚 PubMed Kanıtları", "📊 Grafik & Rapor"],
         "question_prefix": "**Soru:**",
         "no_answer": "_Yanıt üretilemedi._",
-        "safety_prefix": "🩺 <strong>Bilgilendirme:</strong>",
+        "safety_prefix": "🩺 **Bilgilendirme:**",
         "safety_default": "Bu sistem akademik literatür analizi amaçlıdır; profesyonel tıbbi tanı veya tedavi yerine geçmez.",
         "verifier_notes": "**Doğrulayıcı Notları**",
         "chart_title": "Sadakat / Doğrulama Skoru Grafiği",
@@ -166,7 +167,7 @@ TRANSLATIONS: Dict[str, Dict[str, Any]] = {
         "tabs": ["📋 Synthesized Answer", "🧭 Agent Trace", "📚 PubMed Evidence", "📊 Chart & Report"],
         "question_prefix": "**Question:**",
         "no_answer": "_No answer generated._",
-        "safety_prefix": "🩺 <strong>Disclaimer:</strong>",
+        "safety_prefix": "🩺 **Disclaimer:**",
         "safety_default": "This system is intended for academic literature synthesis only and does not replace professional medical diagnosis or treatment.",
         "verifier_notes": "**Verifier Notes**",
         "chart_title": "Faithfulness / Verification Score Chart",
@@ -345,25 +346,6 @@ CUSTOM_CSS = """
         margin-top: 0.22rem;
     }
 
-    .synthesis-card {
-        border: 1px solid rgba(2, 132, 199, 0.26);
-        border-left: 5px solid #0284c7;
-        border-radius: 16px;
-        padding: 1.25rem 1.45rem;
-        background: rgba(2, 132, 199, 0.03);
-        line-height: 1.68;
-        font-size: 0.98rem;
-    }
-
-    .clinical-note {
-        border: 1px solid rgba(217, 119, 6, 0.36);
-        background: rgba(245, 158, 11, 0.09);
-        border-radius: 12px;
-        padding: 0.9rem 1.1rem;
-        font-size: 0.9rem;
-        margin-top: 0.9rem;
-    }
-
     .evidence-box {
         border: 1px solid rgba(148, 163, 184, 0.26);
         border-radius: 15px;
@@ -421,7 +403,7 @@ def _get_cached_pipeline() -> Any:
 def _extract_pmids(text: str) -> List[str]:
     if not text:
         return []
-    matches = re.findall(r"\bPMID[:\s#-]*(\d{6,9})\b", text, flags=re.IGNORECASE)
+    matches = re.findall(r"\bPMID[:\s#-]*(\d{5,9})\b", text, flags=re.IGNORECASE)
     unique_ids: List[str] = []
     for item in matches:
         if item not in unique_ids:
@@ -482,6 +464,8 @@ def _normalize_output(raw_res: Any, query_text: str) -> Dict[str, Any]:
         raw_docs = []
 
     evidence_list: List[Dict[str, Any]] = []
+    retrieved_pmid_set = set()
+
     for idx, doc in enumerate(raw_docs, start=1):
         if isinstance(doc, dict):
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
@@ -503,10 +487,13 @@ def _normalize_output(raw_res: Any, query_text: str) -> Dict[str, Any]:
                 or doc.get("content")
                 or doc.get("abstract")
                 or doc.get("page_content")
+                or meta.get("abstract")
                 or ""
             ).strip()
             year = str(meta.get("year") or meta.get("pub_year") or doc.get("year") or "").strip()
             journal = str(meta.get("journal") or doc.get("journal") or "").strip()
+            if pmid:
+                retrieved_pmid_set.add(pmid)
             evidence_list.append(
                 {
                     "index": idx,
@@ -520,10 +507,13 @@ def _normalize_output(raw_res: Any, query_text: str) -> Dict[str, Any]:
         else:
             txt = str(doc).strip()
             found_ids = _extract_pmids(txt)
+            p_val = found_ids[0] if found_ids else ""
+            if p_val:
+                retrieved_pmid_set.add(p_val)
             evidence_list.append(
                 {
                     "index": idx,
-                    "pmid": found_ids[0] if found_ids else "",
+                    "pmid": p_val,
                     "title": f"Evidence #{idx}",
                     "content": txt,
                     "year": "",
@@ -531,30 +521,19 @@ def _normalize_output(raw_res: Any, query_text: str) -> Dict[str, Any]:
                 }
             )
 
-    cited_pmids = getter("cited_pmids")
-    if not isinstance(cited_pmids, list):
-        cited_pmids = []
+    explicit_cited = getter("cited_pmids")
+    answer_cited = _extract_pmids(answer)
 
-    merged_pmids: List[str] = []
-    for p in cited_pmids:
-        ps = str(p).strip()
-        if ps and ps not in merged_pmids:
-            merged_pmids.append(ps)
-
-    for ev in evidence_list:
-        if ev["pmid"] and ev["pmid"] not in merged_pmids:
-            merged_pmids.append(ev["pmid"])
-
-    for step in trace_log:
-        if isinstance(step, dict) and isinstance(step.get("pmids"), list):
-            for p in step["pmids"]:
-                ps = str(p).strip()
-                if ps and ps not in merged_pmids:
-                    merged_pmids.append(ps)
-
-    for p in _extract_pmids(answer):
-        if p not in merged_pmids:
-            merged_pmids.append(p)
+    verified_pmids: List[str] = []
+    if isinstance(explicit_cited, list) and explicit_cited:
+        for p in explicit_cited:
+            ps = str(p).strip()
+            if ps and ps in retrieved_pmid_set and ps not in verified_pmids:
+                verified_pmids.append(ps)
+    else:
+        for p in answer_cited:
+            if p in retrieved_pmid_set and p not in verified_pmids:
+                verified_pmids.append(p)
 
     safety_note = getter("safety_warning") or getter("disclaimer") or ""
 
@@ -566,7 +545,7 @@ def _normalize_output(raw_res: Any, query_text: str) -> Dict[str, Any]:
         "notes": notes,
         "trace_log": trace_log,
         "evidence": evidence_list,
-        "cited_pmids": merged_pmids,
+        "cited_pmids": verified_pmids,
         "safety_note": str(safety_note).strip(),
     }
 
@@ -575,34 +554,12 @@ def _invoke_pipeline(query_text: str, max_attempts: int, top_k: int, lang: str, 
     with st.spinner(init_msg):
         pipeline = _get_cached_pipeline()
 
-    run_method = getattr(pipeline, "run", None)
-    if not callable(run_method):
-        raise AttributeError("AgenticPubMedPipeline içinde 'run' metodu bulunamadı.")
-
-    attempts_kwargs = [
-        {"user_query": query_text, "max_attempts": max_attempts, "top_k": top_k, "language": lang},
-        {"query_text": query_text, "max_attempts": max_attempts, "top_k": top_k, "language": lang},
-        {"query": query_text, "max_attempts": max_attempts, "top_k": top_k, "language": lang},
-        {"user_query": query_text, "max_attempts": max_attempts, "top_k": top_k},
-        {"query_text": query_text, "max_attempts": max_attempts, "top_k": top_k},
-        {"user_query": query_text, "max_attempts": max_attempts},
-        {"query_text": query_text, "max_attempts": max_attempts},
-        {"user_query": query_text},
-        {"query_text": query_text},
-    ]
-    last_err = None
-    for kw in attempts_kwargs:
-        try:
-            return run_method(**kw)
-        except TypeError as err:
-            last_err = err
-            continue
-    try:
-        return run_method(query_text)
-    except Exception:
-        if last_err:
-            raise last_err
-        raise
+    return pipeline.run(
+        user_query=query_text,
+        max_attempts=max_attempts,
+        top_k=top_k,
+        language=lang,
+    )
 
 
 def _env_summary() -> Dict[str, Any]:
@@ -729,7 +686,7 @@ with st.sidebar:
     st.markdown(f"### {t['diag_title']}")
     st.write(f"**{t['api_label']}:** {t['api_ok'] if env_info['key_ok'] else t['api_missing']}")
     st.write(f"**{t['db_label']}:** {t['db_ok'] if env_info['db_ok'] else t['db_missing']}")
-    st.caption(f"{t['model_label']}: {env_info['model']}")
+    st.caption(f"{t['model_label']}: {html.escape(str(env_info['model']))}")
 
     if st.session_state.history:
         st.divider()
@@ -747,8 +704,8 @@ st.markdown(
     <div class="med-hero">
         <div class="med-hero-flex">
             <div style="flex: 1; min-width: 280px;">
-                <div class="med-badge-top">{t["page_badge"]}</div>
-                <div class="med-title">{t["hero_title"]}</div>
+                <div class="med-badge-top">{html.escape(t["page_badge"])}</div>
+                <div class="med-title">{html.escape(t["hero_title"])}</div>
                 <div class="med-subtitle">{t["hero_sub"]}</div>
             </div>
             <div style="flex-shrink: 0;">
@@ -779,27 +736,27 @@ ag = t["agents"]
 st.markdown(
     f"""
     <div class="pipeline-box">
-        <div class="pipeline-heading">{t["pipeline_heading"]}</div>
+        <div class="pipeline-heading">{html.escape(t["pipeline_heading"])}</div>
         <div class="agent-grid">
             <div class="agent-card c-plan">
-                <div class="agent-tag">{ag[0][0]}</div>
-                <div class="agent-title">{ag[0][1]}</div>
-                <div class="agent-text">{ag[0][2]}</div>
+                <div class="agent-tag">{html.escape(ag[0][0])}</div>
+                <div class="agent-title">{html.escape(ag[0][1])}</div>
+                <div class="agent-text">{html.escape(ag[0][2])}</div>
             </div>
             <div class="agent-card c-search">
-                <div class="agent-tag">{ag[1][0]}</div>
-                <div class="agent-title">{ag[1][1]}</div>
-                <div class="agent-text">{ag[1][2]}</div>
+                <div class="agent-tag">{html.escape(ag[1][0])}</div>
+                <div class="agent-title">{html.escape(ag[1][1])}</div>
+                <div class="agent-text">{html.escape(ag[1][2])}</div>
             </div>
             <div class="agent-card c-gen">
-                <div class="agent-tag">{ag[2][0]}</div>
-                <div class="agent-title">{ag[2][1]}</div>
-                <div class="agent-text">{ag[2][2]}</div>
+                <div class="agent-tag">{html.escape(ag[2][0])}</div>
+                <div class="agent-title">{html.escape(ag[2][1])}</div>
+                <div class="agent-text">{html.escape(ag[2][2])}</div>
             </div>
             <div class="agent-card c-ver">
-                <div class="agent-tag">{ag[3][0]}</div>
-                <div class="agent-title">{ag[3][1]}</div>
-                <div class="agent-text">{ag[3][2]}</div>
+                <div class="agent-tag">{html.escape(ag[3][0])}</div>
+                <div class="agent-title">{html.escape(ag[3][1])}</div>
+                <div class="agent-text">{html.escape(ag[3][2])}</div>
             </div>
         </div>
     </div>
@@ -856,9 +813,9 @@ if res:
         st.markdown(
             f"""
             <div class="metric-box">
-                <div class="metric-title">{t["m_score"]}</div>
+                <div class="metric-title">{html.escape(t["m_score"])}</div>
                 <div class="metric-num">{res['faithfulness_score']:.2f}</div>
-                <div class="metric-sub">{t["m_score_sub"]}</div>
+                <div class="metric-sub">{html.escape(t["m_score_sub"])}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -867,9 +824,9 @@ if res:
         st.markdown(
             f"""
             <div class="metric-box">
-                <div class="metric-title">{t["m_attempts"]}</div>
+                <div class="metric-title">{html.escape(t["m_attempts"])}</div>
                 <div class="metric-num">{res['attempts']}</div>
-                <div class="metric-sub">{t["m_attempts_sub"]}: {max_attempts}</div>
+                <div class="metric-sub">{html.escape(t["m_attempts_sub"])}: {max_attempts}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -878,9 +835,9 @@ if res:
         st.markdown(
             f"""
             <div class="metric-box">
-                <div class="metric-title">{t["m_evidence"]}</div>
+                <div class="metric-title">{html.escape(t["m_evidence"])}</div>
                 <div class="metric-num">{len(res['evidence'])}</div>
-                <div class="metric-sub">{t["m_evidence_sub"]}: {top_k}</div>
+                <div class="metric-sub">{html.escape(t["m_evidence_sub"])}: {top_k}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -889,9 +846,9 @@ if res:
         st.markdown(
             f"""
             <div class="metric-box">
-                <div class="metric-title">{t["m_pmids"]}</div>
+                <div class="metric-title">{html.escape(t["m_pmids"])}</div>
                 <div class="metric-num">{len(res['cited_pmids'])}</div>
-                <div class="metric-sub">{t["m_pmids_sub"]}</div>
+                <div class="metric-sub">{html.escape(t["m_pmids_sub"])}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -900,8 +857,8 @@ if res:
     if res["cited_pmids"]:
         st.write("")
         pmid_html = "".join(
-            f'<a href="https://pubmed.ncbi.nlm.nih.gov/{p}/" target="_blank" style="text-decoration:none;">'
-            f'<span class="pmid-tag">📄 PMID {p} ↗</span></a>'
+            f'<a href="https://pubmed.ncbi.nlm.nih.gov/{html.escape(str(p))}/" target="_blank" style="text-decoration:none;">'
+            f'<span class="pmid-tag">📄 PMID {html.escape(str(p))} ↗</span></a>'
             for p in res["cited_pmids"]
         )
         st.markdown(f"**{t['verified_pmids']}** {pmid_html}", unsafe_allow_html=True)
@@ -914,15 +871,10 @@ if res:
         left_col, right_col = st.columns([2.2, 1])
         with left_col:
             st.markdown(f"{t['question_prefix']} {res['query']}")
-            st.markdown(
-                f'<div class="synthesis-card">{res["answer"] or t["no_answer"]}</div>',
-                unsafe_allow_html=True,
-            )
+            with st.container(border=True):
+                st.markdown(res["answer"] or t["no_answer"])
             safety_msg = res["safety_note"] or t["safety_default"]
-            st.markdown(
-                f'<div class="clinical-note">{t["safety_prefix"]} {safety_msg}</div>',
-                unsafe_allow_html=True,
-            )
+            st.info(f"{t['safety_prefix']} {safety_msg}")
         with right_col:
             _render_score_chart(res, t)
             if res["notes"]:
@@ -939,9 +891,9 @@ if res:
                     passed = item.get("passed", True)
                     sc = item.get("faithfulness_score", res["faithfulness_score"])
                     pill = (
-                        f'<span class="ver-ok">{t["passed_ok"]}</span>'
+                        f'<span class="ver-ok">{html.escape(t["passed_ok"])}</span>'
                         if passed
-                        else f'<span class="ver-retry">{t["passed_retry"]}</span>'
+                        else f'<span class="ver-retry">{html.escape(t["passed_retry"])}</span>'
                     )
                     with st.expander(f"{t['attempt_prefix']} #{att} — {t['m_score']}: {sc}", expanded=(idx == len(trace_items))):
                         st.markdown(pill, unsafe_allow_html=True)
@@ -966,21 +918,23 @@ if res:
         ev_rows = res["evidence"]
         if ev_rows:
             for ev in ev_rows:
-                p_id = ev.get("pmid") or ""
+                p_id = str(ev.get("pmid") or "").strip()
                 p_badge = (
-                    f'<a href="https://pubmed.ncbi.nlm.nih.gov/{p_id}/" target="_blank" style="text-decoration:none;">'
-                    f'<span class="pmid-tag">PMID {p_id} ↗</span></a>'
+                    f'<a href="https://pubmed.ncbi.nlm.nih.gov/{html.escape(p_id)}/" target="_blank" style="text-decoration:none;">'
+                    f'<span class="pmid-tag">PMID {html.escape(p_id)} ↗</span></a>'
                     if p_id
-                    else f'<span class="pmid-tag">{t["no_pmid_badge"]}</span>'
+                    else f'<span class="pmid-tag">{html.escape(t["no_pmid_badge"])}</span>'
                 )
-                meta_info = [x for x in [ev.get("journal"), ev.get("year")] if x]
+                meta_info = [html.escape(str(x)) for x in [ev.get("journal"), ev.get("year")] if x]
                 meta_txt = f" · *{' • '.join(meta_info)}*" if meta_info else ""
+                safe_title = html.escape(str(ev.get("title") or ""))
+                safe_content = html.escape(str(ev.get("content") or ""))
                 st.markdown(
                     f"""
                     <div class="evidence-box">
-                        <div>{p_badge} <strong>{ev.get("title")}</strong>{meta_txt}</div>
+                        <div>{p_badge} <strong>{safe_title}</strong>{meta_txt}</div>
                         <div style="margin-top:0.55rem; font-size:0.92rem; line-height:1.58;">
-                            {ev.get("content") or t["no_abstract"]}
+                            {safe_content or html.escape(t["no_abstract"])}
                         </div>
                     </div>
                     """,

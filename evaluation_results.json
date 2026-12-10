@@ -1,0 +1,17 @@
+[
+  {
+    "ID": "Q04",
+    "Kategori": "literature",
+    "Dil": "tr",
+    "Soru": "Kronik obstrüktif akciğer hastalığında inhale kortikosteroidlerin pnömoni riski nedir?",
+    "No-RAG Süre (sn)": 27.81,
+    "Klasik RAG Süre (sn)": 11.67,
+    "Agentic RAG Süre (sn)": 22.38,
+    "Klasik RAG Atıf Kesinliği": 1.0,
+    "Agentic RAG Atıf Kesinliği": 1.0,
+    "Agentic RAG Atıfsız Oran": 0.0,
+    "Deneme Turu": 2,
+    "Kaynak Sadakati": 1.0,
+    "Agentic Durum": "verified"
+  }
+]

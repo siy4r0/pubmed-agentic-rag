@@ -1,10 +1,15 @@
 ﻿import re
 from typing import Dict, List
 from Bio import Entrez
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from config import settings
 
 Entrez.email = settings.pubmed_email
 Entrez.tool = "PubMedAgenticRAG"
+
+
+class PubMedConnectionError(RuntimeError):
+    """PubMed Entrez API erişim veya ağ hatasını temsil eder."""
 
 
 def clean_text(text: str) -> str:
@@ -21,31 +26,77 @@ def chunk_text(text: str, chunk_size: int = 700, overlap: int = 120) -> List[str
 
     chunks: List[str] = []
     start = 0
-    step = max(1, chunk_size - overlap)
-    while start < len(text):
-        end = start + chunk_size
+    n = len(text)
+    min_cut_ratio = int(chunk_size * 0.55)
+
+    while start < n:
+        end = min(start + chunk_size, n)
+        if end < n:
+            window = text[start:end]
+            sentence_breaks = [m.end() for m in re.finditer(r"[.!?](?:\s+|$)", window)]
+            valid_breaks = [pos for pos in sentence_breaks if pos >= min_cut_ratio]
+            if valid_breaks:
+                end = start + valid_breaks[-1]
+            else:
+                last_space = window.rfind(" ")
+                if last_space >= min_cut_ratio:
+                    end = start + last_space + 1
+
         chunk = text[start:end].strip()
         if chunk:
             chunks.append(chunk)
-        start += step
+
+        if end >= n:
+            break
+
+        next_start = max(start + 1, end - overlap)
+        if next_start < end:
+            space_after = text.find(" ", next_start, end)
+            if space_after != -1:
+                next_start = space_after + 1
+        start = next_start
+
     return chunks
 
 
-def fetch_pubmed_articles(query: str, max_results: int = 5) -> List[Dict]:
+@retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=6),
+    retry=retry_if_exception_type(Exception),
+)
+def _esearch_with_retry(query: str, max_results: int) -> List[str]:
+    search_handle = Entrez.esearch(db="pubmed", term=query, retmax=max_results, sort="relevance")
     try:
-        search_handle = Entrez.esearch(db="pubmed", term=query, retmax=max_results, sort="relevance")
         search_record = Entrez.read(search_handle)
+    finally:
         search_handle.close()
+    return list(search_record.get("IdList", []))
 
-        pmids = search_record.get("IdList", [])
+
+@retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=6),
+    retry=retry_if_exception_type(Exception),
+)
+def _efetch_with_retry(pmids: List[str]) -> Dict:
+    fetch_handle = Entrez.efetch(db="pubmed", id=",".join(pmids), rettype="xml", retmode="xml")
+    try:
+        records = Entrez.read(fetch_handle)
+    finally:
+        fetch_handle.close()
+    return records
+
+
+def fetch_pubmed_articles(query: str, max_results: int = 10) -> List[Dict]:
+    try:
+        pmids = _esearch_with_retry(query=query, max_results=max_results)
         if not pmids:
             return []
-
-        fetch_handle = Entrez.efetch(db="pubmed", id=",".join(pmids), rettype="xml", retmode="xml")
-        records = Entrez.read(fetch_handle)
-        fetch_handle.close()
-    except Exception:
-        return []
+        records = _efetch_with_retry(pmids=pmids)
+    except Exception as exc:
+        raise PubMedConnectionError(f"PubMed Entrez API erişim hatası: {exc}") from exc
 
     articles: List[Dict] = []
     for article_wrap in records.get("PubmedArticle", []):
